@@ -33,6 +33,13 @@ class CompletedInput(Input):
         self._list_view = _SuggestionList(self._on_suggestion_selected)
         self._shown = False
         self._user_navigated = False
+
+        # While browsing the list the input shows a suggestion's text, but the
+        # text the user actually typed is kept here so every preview can start
+        # from that exact state again.
+        self._preview_base_value: str | None = None
+
+        self._pending_input_changes: deque[str] = deque()
         self.history: deque = deque(maxlen=history_size)
         self.history_index: int | None = None
         self._suppress_suggestions = False
@@ -118,6 +125,7 @@ class CompletedInput(Input):
         return self._autocomplete_enabled
 
     def update_suggestions(self, raw_suggestions: list) -> None:
+        self._restore_typed_text()
         self._set_suggestion_data(raw_suggestions)
         self._current_filtered = []
         if self._autocomplete_enabled and self.value:
@@ -150,9 +158,22 @@ class CompletedInput(Input):
         self._list_view.styles.display = "none"
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        # Input.Changed is posted asynchronously: ignore the events caused by
+        # our own preview writes so the list stays filtered by the typed text.
+        if (self._pending_input_changes
+                and self._pending_input_changes[0] == event.value):
+            self._pending_input_changes.popleft()
+            return
         if self._suppress_suggestions:
             self._suppress_suggestions = False
+            self._preview_base_value = None
+            self._user_navigated = False
             return
+        # A real edit commits whatever was previewed. From this point on the
+        # value is exactly what the user typed, so behave as if autocomplete
+        # had never filled it in.
+        self._preview_base_value = None
+        self._user_navigated = False
         self.history_index = None
         if not self._autocomplete_enabled:
             return
@@ -175,8 +196,7 @@ class CompletedInput(Input):
     def key_down(self, event: Key) -> bool:
         if self._shown:
             event.stop()
-            self._user_navigated = True
-            self._highlight_next()
+            self._navigate_suggestions(1)
             return True
         self.history_down()
         event.stop()
@@ -185,8 +205,7 @@ class CompletedInput(Input):
     def key_up(self, event: Key) -> bool:
         if self._shown:
             event.stop()
-            self._user_navigated = True
-            self._highlight_prev()
+            self._navigate_suggestions(-1)
             return True
         self.history_up()
         event.stop()
@@ -195,8 +214,7 @@ class CompletedInput(Input):
     def key_ctrl_k(self, event: Key) -> bool:
         if self._shown:
             event.stop()
-            self._user_navigated = True
-            self._highlight_prev()
+            self._navigate_suggestions(-1)
             return True
         self.history_up()
         event.stop()
@@ -205,8 +223,7 @@ class CompletedInput(Input):
     def key_ctrl_j(self, event: Key) -> bool:
         if self._shown:
             event.stop()
-            self._user_navigated = True
-            self._highlight_next()
+            self._navigate_suggestions(1)
             return True
         self.history_down()
         event.stop()
@@ -237,6 +254,7 @@ class CompletedInput(Input):
         if not self._shown:
             return False
         event.stop()
+        self._restore_typed_text()
         self._hide_suggestions()
         return True
 
@@ -283,19 +301,71 @@ class CompletedInput(Input):
         self._user_navigated = False
         return True
 
-    def _highlight_next(self) -> None:
+    def _highlight_next(self) -> int | None:
+        count = len(self._list_view.children)
         if self._list_view.index is None:
-            self._list_view.index = 0
-        else:
-            self._list_view.index = min(
-                len(self._list_view.children) - 1, self._list_view.index + 1
-            )
+            return 0 if count else None
+        if self._list_view.index >= count - 1:
+            return None  # past the bottom of the list
+        return self._list_view.index + 1
 
-    def _highlight_prev(self) -> None:
+    def _highlight_prev(self) -> int | None:
         if self._list_view.index is None:
-            self._list_view.index = len(self._list_view.children) - 1
-        else:
-            self._list_view.index = max(0, self._list_view.index - 1)
+            count = len(self._list_view.children)
+            return count - 1
+        if self._list_view.index <= 0:
+            return None  # past the top of the list
+        return self._list_view.index - 1
+
+    def _set_value_without_suggestions(self, value: str) -> None:
+        """Write to the input without letting the write refresh the list."""
+        if self.value == value:
+            return  # Textual emits no Changed for a value that didn't change.
+        self._pending_input_changes.append(value)
+        self.value = value
+
+    def _restore_typed_text(self) -> None:
+        """Restore the text the user typed before browsing the list."""
+        if self._preview_base_value is None:
+            return
+        base_value = self._preview_base_value
+        self._preview_base_value = None
+        self._user_navigated = False
+        self._set_value_without_suggestions(base_value)
+        self.cursor_position = len(base_value)
+
+    def _navigate_suggestions(self, direction: int) -> None:
+        """Highlight the next/previous option and preview its text.
+
+        Every step starts from the state before the user entered the list:
+        the original typed text, the list filtered by that text, and nothing
+        highlighted. The newly highlighted option is then shown in the box.
+
+        Moving past either end leaves nothing selected. From that state the
+        direction alone decides where to re-enter: up selects the last item,
+        down selects the first, no matter which end was passed.
+
+        direction -> positive goes down negative goes up
+        """
+        # make sure suggestions are up to date
+        if self._preview_base_value is None:
+            self._preview_base_value = self.value
+
+        # Work out where we're going while the old highlight is still there.
+        index = (self._highlight_next() if direction > 0
+                 else self._highlight_prev())
+
+        self._set_value_without_suggestions(self._preview_base_value)
+        self._list_view.index = None
+        self._user_navigated = False
+
+        if index is None or index >= len(self._current_filtered):
+            return
+        self._list_view.index = index
+        self._user_navigated = True
+        text = self._current_filtered[index]
+        self._set_value_without_suggestions(text)
+        self.cursor_position = len(text)
 
     def _show_suggestions(self) -> None:
         if not self._list_view.children:
@@ -332,6 +402,8 @@ class CompletedInput(Input):
 
     def _on_suggestion_selected(self, event: ListView.Selected) -> None:
         text = self._current_filtered[event.index]
+        self._preview_base_value = None
+        self._user_navigated = False
         self.value = text
         self.cursor_position = len(text)
         self._hide_suggestions()

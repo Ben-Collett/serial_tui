@@ -1,12 +1,9 @@
 from rich.text import Text as RichText
 from textual.app import App, ComposeResult, RenderResult
-from textual.containers import Horizontal, Vertical
-from textual.events import Key
+from textual.containers import Vertical
 from textual.geometry import Size
-from textual.reactive import reactive
 from textual.widget import Widget
-from textual.widgets import Input, ListView, ListItem, Placeholder,  Static
-from .debug_utils import logger
+from textual.widgets import Placeholder
 
 ELLIPS = "..."
 
@@ -116,12 +113,6 @@ class CustomFooter(Widget):
                              self.size.height, key_text_style, description_style)
 
         rich_text.stylize_before(self.rich_style)
-        logger.log_debug(f"size={self.size}")
-        logger.log_debug(f"content_size={self.content_size}")
-        logger.log_debug(f"region={self.region}")
-        for line in rich_text.split("\n"):
-            logger.log_debug(repr(line.plain))
-            logger.log_debug(len(line.plain))
         # lines = rich_text.split("\n")
         # raise Exception(lines)
         return rich_text

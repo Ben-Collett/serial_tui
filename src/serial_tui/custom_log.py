@@ -74,6 +74,13 @@ class CustomTextArea(TextArea):
         Args:
             text: The text to append.
         """
+        # return carriage isn't handled by textual well it just convert's it to a \n
+        # or maybe it's converted to a \r\n not sure, in either case
+        # so I am just going to ignore them for now
+        # TODO: think of a better approach for this, probably when adding  a hex view
+        if text == '\r':
+            return
+
         was_at_bottom = self.is_vertical_scroll_end
         scroll_y = self.scroll_y
         end = self.document.end

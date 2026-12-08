@@ -36,20 +36,32 @@ class SerialManager:
         """
         registers a function which recienves every serial event
         """
-        self._hooks.append(func)
+        if func not in self._hooks:
+            self._hooks.append(func)
+
+    def unhook(self, func):
+        """
+        unregisters a function previously added with hook()
+        """
+        if func in self._hooks:
+            self._hooks.remove(func)
+
+    def _dispatch_event(self, event):
+        # take a snapshot so hooks can be removed while an event is in flight
+        hooks = tuple(self._hooks)
+        for hook in hooks:
+            hook(event)
 
     def _dispatch_loop(self):
         while self._connection_manager._connection is not None:
             event = self._connection_manager.read_event()
-            for hook in self._hooks:
-                hook(event)
+            self._dispatch_event(event)
         while True:
             try:
                 event = self._connection_manager._event_queue.get_nowait()
             except Empty:
                 break
-            for hook in self._hooks:
-                hook(event)
+            self._dispatch_event(event)
 
     def write(self, to_write: bytes):
         self._connection_manager.throttle_ms = self.throttle_ms

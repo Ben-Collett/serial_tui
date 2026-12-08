@@ -1,4 +1,5 @@
 import codecs
+from asyncio import CancelledError
 from collections.abc import Callable
 from dataclasses import dataclass
 from textual.app import App, ComposeResult
@@ -115,7 +116,7 @@ class SerialTui(App):
         self._cmd_toggle_echo()
 
     def _cmd_quit(self, *_):
-        exit()
+        self.exit()
 
     def _cmd_toggle_rn(self, *_):
         self._cmd_toggle_r()
@@ -387,17 +388,36 @@ class SerialTui(App):
         self.query_one(
             "#output", CustomLog).auto_scroll_duration = auto_scroll_duration
 
+    def _call_from_dispatch_thread(self, callback, *args) -> None:
+        """Run a callback on the app thread, unless the app has already stopped.
+
+        Serial events can arrive from the backend dispatch thread while (or
+        after) Textual tears the app down.  Handing those to a closed event
+        loop raises RuntimeError in the dispatch thread, so drop them instead.
+        """
+        loop = self._loop
+        if loop is None or loop.is_closed() or self._closing or self._closed:
+            return
+        try:
+            self.call_from_thread(callback, *args)
+        except (RuntimeError, CancelledError):
+            # The loop can close, or the queued callback can be cancelled,
+            # between the check above and the call on shutdown.
+            if loop.is_closed() or self._closing or self._closed:
+                return
+            raise
+
     def _handle_event(self, event: SerialEvent) -> None:
         if isinstance(event, DataEvent):
-            self.call_from_thread(self._append_data, event.msg)
+            self._call_from_dispatch_thread(self._append_data, event.msg)
         elif isinstance(event, Connect):
-            self.call_from_thread(self._on_connected)
+            self._call_from_dispatch_thread(self._on_connected)
         elif isinstance(event, Disconnect):
-            self.call_from_thread(self._on_disconnected)
+            self._call_from_dispatch_thread(self._on_disconnected)
         elif isinstance(event, ErrorEvent):
-            self.call_from_thread(self._on_error, event.err)
+            self._call_from_dispatch_thread(self._on_error, event.err)
         elif isinstance(event, BufferUpdate):
-            self.call_from_thread(self._update_buffer_display)
+            self._call_from_dispatch_thread(self._update_buffer_display)
 
     def _append_data(self, msg: str) -> None:
         rl = self.query_one("#output", CustomLog)
@@ -662,6 +682,7 @@ class SerialTui(App):
         manager.disconnect()
 
     def on_unmount(self) -> None:
+        manager.unhook(self._handle_event)
         manager.disconnect()
 
     def action_toggle_dark(self) -> None:
